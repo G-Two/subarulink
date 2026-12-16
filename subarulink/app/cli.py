@@ -59,6 +59,7 @@ class CLI:  # pylint: disable=too-few-public-methods
     current_has_ev: bool
     current_has_res: bool
     current_has_remote: bool
+    current_has_tpms: bool
     car_data: VehicleInfo
     cars: list[str]
     session: ClientSession
@@ -197,6 +198,7 @@ class CLI:  # pylint: disable=too-few-public-methods
         self.current_has_ev = self.ctrl.get_ev_status(self.current_vin)
         self.current_has_res = self.ctrl.get_res_status(self.current_vin)
         self.current_has_remote = self.ctrl.get_remote_status(self.current_vin)
+        self.current_has_tpms = self.ctrl.has_tpms(self.current_vin)
         self.current_api_gen = self.ctrl.get_api_gen(self.current_vin)
 
     async def _set_climate_params(self):
@@ -334,27 +336,28 @@ class CLI:  # pylint: disable=too-few-public-methods
                 "Average Fuel Consumption: %.1f MPG" % self.car_data[sc.VEHICLE_STATUS][sc.AVG_FUEL_CONSUMPTION]
             )
             lines.append("Vehicle State: %s" % self.car_data[sc.VEHICLE_STATUS][sc.VEHICLE_STATE])
-            lines.append("Tire Pressures (psi):")
-            lines.append(
-                "  FL: %.1f   FR: %.1f (%d recommended)"
-                % (
-                    self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_FL],
-                    self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_FR],
-                    self.car_data[sc.VEHICLE_HEALTH][sc.HEALTH_RECOMMENDED_TIRE_PRESSURE].get(
-                        sc.HEALTH_RECOMMENDED_TIRE_PRESSURE_FRONT, 0
-                    ),
+            if self.current_has_tpms:
+                lines.append("Tire Pressures (psi):")
+                lines.append(
+                    "  FL: %.1f   FR: %.1f (%d recommended)"
+                    % (
+                        self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_FL],
+                        self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_FR],
+                        self.car_data[sc.VEHICLE_HEALTH][sc.HEALTH_RECOMMENDED_TIRE_PRESSURE].get(
+                            sc.HEALTH_RECOMMENDED_TIRE_PRESSURE_FRONT, 0
+                        ),
+                    )
                 )
-            )
-            lines.append(
-                "  RL: %.1f   RR: %.1f (%d recommended)"
-                % (
-                    self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_RL],
-                    self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_RR],
-                    self.car_data[sc.VEHICLE_HEALTH][sc.HEALTH_RECOMMENDED_TIRE_PRESSURE].get(
-                        sc.HEALTH_RECOMMENDED_TIRE_PRESSURE_REAR, 0
-                    ),
+                lines.append(
+                    "  RL: %.1f   RR: %.1f (%d recommended)"
+                    % (
+                        self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_RL],
+                        self.car_data[sc.VEHICLE_STATUS][sc.TIRE_PRESSURE_RR],
+                        self.car_data[sc.VEHICLE_HEALTH][sc.HEALTH_RECOMMENDED_TIRE_PRESSURE].get(
+                            sc.HEALTH_RECOMMENDED_TIRE_PRESSURE_REAR, 0
+                        ),
+                    )
                 )
-            )
 
         # Lat/Long assumes North America hemispheres since this service is for USA/Canada
         if self.car_data[sc.VEHICLE_STATUS].get(sc.LATITUDE) and self.car_data[sc.VEHICLE_STATUS].get(sc.LONGITUDE):

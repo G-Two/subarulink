@@ -1,6 +1,7 @@
 """Tests for subarulink vehicle status functions."""
 
 import asyncio
+import copy
 from datetime import UTC, datetime
 
 import pytest
@@ -512,3 +513,18 @@ async def test_sanitize_seat_settings_with_heated_and_ventilated(multi_vehicle_c
     finally:
         features.remove(_api.API_FEATURE_REMOTE_HEATED_SEAT_FRONT)
         features.remove(_api.API_FEATURE_REMOTE_VENTILATED_SEAT_FRONT)
+
+
+@pytest.mark.parametrize("api_value", ["IGNITION_ON", "IGN-ON"])
+async def test_get_vehicle_status_ignition_on(test_server, multi_vehicle_controller, api_value):
+    """Both the current and legacy API spellings of ignition on map to sc.IGNITION_ON."""
+    response = copy.deepcopy(VEHICLE_STATUS_EV)
+    response["data"]["vehicleStateType"] = api_value
+    task = asyncio.create_task(multi_vehicle_controller.fetch(TEST_VIN_4_SAFETY_PLUS, force=True))
+    await add_validate_session(test_server)
+    await add_select_vehicle_sequence(test_server, 4)
+    await server_js_response(test_server, response, path=API_VEHICLE_STATUS)
+    await task
+
+    status = (await multi_vehicle_controller.get_data(TEST_VIN_4_SAFETY_PLUS))[sc.VEHICLE_STATUS]
+    assert status[sc.VEHICLE_STATE] == sc.IGNITION_ON

@@ -2,12 +2,14 @@
 
 import asyncio
 import sys
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
 
 import subarulink._subaru_api.const as api
 import subarulink.app.cli as cli
+import subarulink.const as sc
 
 from tests.api_responses import (
     REMOTE_SERVICE_EXECUTE,
@@ -156,3 +158,25 @@ async def test_interactive_quit(interactive_session):
 
 
 # TODO: More tests
+
+
+async def test_summary_data_without_tpms(cli_controller):
+    cli_controller.current_vin = TEST_VIN_2_EV
+    cli_controller.current_api_gen = sc.FEATURE_G4_TELEMATICS
+    cli_controller.current_has_ev = False
+    cli_controller.current_has_tpms = False
+    cli_controller.car_data = {
+        sc.VEHICLE_STATUS: {
+            sc.TIMESTAMP: datetime.now(timezone.utc),
+            sc.ODOMETER: 12345,
+            sc.DIST_TO_EMPTY: 300,
+            sc.AVG_FUEL_CONSUMPTION: 30.5,
+            sc.VEHICLE_STATE: "STOPPED",
+        },
+        sc.VEHICLE_HEALTH: {sc.HEALTH_RECOMMENDED_TIRE_PRESSURE: {}},
+    }
+
+    lines = cli_controller._summary_data()
+
+    assert "Odometer: 12345 miles" in lines[1]
+    assert not any("Tire Pressures" in line for line in lines)

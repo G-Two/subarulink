@@ -387,6 +387,41 @@ async def test_expired_session(test_server, multi_vehicle_controller):
     assert await task
 
 
+async def test_validate_session_http_401(test_server, multi_vehicle_controller):
+    """A bare HTTP 401 from validateSession.json re-authenticates instead of raising (homeassistant-subaru#169)."""
+    conn = multi_vehicle_controller._connection
+    task = asyncio.create_task(multi_vehicle_controller.horn(TEST_VIN_3_G2))
+
+    request = await test_server.receive_request()
+    assert request.path.endswith(API_VALIDATE_SESSION)
+    test_server.send_response(
+        request, text="<html><title>AdminPortal</title></html>", content_type="text/html", status=401
+    )
+    await server_js_response(test_server, LOGIN_MULTI_REGISTERED, path=API_LOGIN)
+    await server_js_response(
+        test_server,
+        SELECT_VEHICLE_3,
+        path=API_SELECT_VEHICLE,
+        query={"vin": TEST_VIN_3_G2, "_": str(int(time.time()))},
+    )
+    await server_js_response(test_server, REMOTE_SERVICE_EXECUTE, path=API_HORN_LIGHTS)
+    await server_js_response(test_server, REMOTE_SERVICE_STATUS_STARTED, path=API_REMOTE_SVC_STATUS)
+    await server_js_response(test_server, REMOTE_SERVICE_STATUS_FINISHED_SUCCESS, path=API_REMOTE_SVC_STATUS)
+
+    assert await task
+    assert conn._current_vin == TEST_VIN_3_G2
+
+
+async def test_http_401_outside_validate_session_raises(test_server, controller):
+    """A 401 on any other endpoint still surfaces as SubaruException."""
+    task = asyncio.create_task(controller.connect())
+
+    request = await test_server.receive_request()
+    test_server.send_response(request, text="<html></html>", content_type="text/html", status=401)
+    with pytest.raises(SubaruException, match="HTTP 401"):
+        await task
+
+
 async def test_aged_session_triggers_reset(test_server, multi_vehicle_controller):
     """An aged session triggers reset_session() and re-authentication before validate_session."""
     conn = multi_vehicle_controller._connection

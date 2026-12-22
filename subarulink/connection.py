@@ -50,6 +50,10 @@ POST = "post"
 API_VERSION_RETRY_LIMIT = 5
 
 
+class _HTTPUnauthorized(SubaruException):
+    """HTTP 401 received from the Subaru API (internal: lets validate_session detect an expired session)."""
+
+
 class Connection:
     """A managed HTTP session to MySubaru Connected Services mobile app API."""
 
@@ -160,9 +164,16 @@ class Connection:
             _LOGGER.debug("Session age exceeded %s minutes, forcing re-authentication", API_MAX_SESSION_AGE_MINS)
             self.reset_session()
         result = False
-        js_resp = await self.__open(API_VALIDATE_SESSION, GET)
+        try:
+            js_resp = await self.__open(API_VALIDATE_SESSION, GET)
+        except _HTTPUnauthorized:
+            # Server sometimes rejects an expired session with a bare HTTP 401 (HTML body) instead of
+            # the usual JSON {"success": false}. Drop the dead session cookie and re-authenticate below.
+            _LOGGER.info("HTTP 401 received validating session, re-authenticating")
+            self.reset_session()
+            js_resp = {}
         _LOGGER.debug(pprint.pformat(js_resp))
-        if js_resp["success"]:
+        if js_resp.get("success"):
             if vin != self._current_vin:
                 # API call for VIN that is not the current remote context.
                 _LOGGER.debug("Switching Subaru API vehicle context to: %s", vin)
@@ -331,6 +342,8 @@ class Connection:
                             self._api_version,
                         )
                         continue
+                    if resp.status == 401:
+                        raise _HTTPUnauthorized("HTTP %d: %s %s" % (resp.status, await resp.text(), resp.request_info))
                     if resp.status > 299:
                         raise SubaruException("HTTP %d: %s %s" % (resp.status, await resp.text(), resp.request_info))
                     js_resp = await resp.json()

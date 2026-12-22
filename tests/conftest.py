@@ -243,6 +243,7 @@ async def add_g2_vehicle_locate(test_server):
 
 
 async def add_fetch_climate_presets(test_server):
+    await add_validate_session(test_server)
     await server_js_response(test_server, FETCH_SUBARU_CLIMATE_PRESETS, path=API_G2_FETCH_RES_SUBARU_PRESETS)
     await server_js_response(test_server, FETCH_USER_CLIMATE_PRESETS_EV, path=API_G2_FETCH_RES_USER_PRESETS)
 

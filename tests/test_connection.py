@@ -463,6 +463,7 @@ async def test_http_401_during_vehicle_status_retries(test_server, multi_vehicle
         await server_js_response(test_server, LOCATE_G2, path=API_LOCATE)
         await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
         await server_js_response(test_server, VEHICLE_HEALTH_EV, path=API_VEHICLE_HEALTH)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
         await server_js_response(test_server, FETCH_SUBARU_CLIMATE_PRESETS, path=API_G2_FETCH_RES_SUBARU_PRESETS)
         await server_js_response(test_server, FETCH_USER_CLIMATE_PRESETS_EV, path=API_G2_FETCH_RES_USER_PRESETS)
 
@@ -501,6 +502,7 @@ async def test_http_401_during_remote_query_retries(test_server, multi_vehicle_c
         await server_js_response(test_server, LOCATE_G2, path=API_LOCATE)
         await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
         await server_js_response(test_server, VEHICLE_HEALTH_EV, path=API_VEHICLE_HEALTH)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
         await server_js_response(test_server, FETCH_SUBARU_CLIMATE_PRESETS, path=API_G2_FETCH_RES_SUBARU_PRESETS)
         await server_js_response(test_server, FETCH_USER_CLIMATE_PRESETS_EV, path=API_G2_FETCH_RES_USER_PRESETS)
 
@@ -621,6 +623,7 @@ async def test_403_during_remote_query(test_server, multi_vehicle_controller):
     await server_js_response(test_server, LOCATE_G2, path=API_LOCATE)
     await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
     await server_js_response(test_server, VEHICLE_HEALTH_EV, path=API_VEHICLE_HEALTH)
+    await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
     await server_js_response(test_server, FETCH_SUBARU_CLIMATE_PRESETS, path=API_G2_FETCH_RES_SUBARU_PRESETS)
     await server_js_response(test_server, FETCH_USER_CLIMATE_PRESETS_EV, path=API_G2_FETCH_RES_USER_PRESETS)
 
@@ -683,3 +686,22 @@ async def test_interval_functions(multi_vehicle_controller):
     assert multi_vehicle_controller.get_fetch_interval() == FETCH_INTERVAL
     multi_vehicle_controller.set_fetch_interval(VALID_NEW_INTERVAL)
     assert multi_vehicle_controller.get_fetch_interval() == VALID_NEW_INTERVAL
+
+
+async def test_concurrent_queries_for_different_vehicles_do_not_interleave(test_server, multi_vehicle_controller):
+    """Validate, select vehicle and request run as one unit, so one vehicle cannot switch the server context mid-query."""
+    task_a = asyncio.create_task(multi_vehicle_controller._remote_query(TEST_VIN_2_EV, API_LOCATE))
+    task_b = asyncio.create_task(multi_vehicle_controller._remote_query(TEST_VIN_3_G2, API_LOCATE))
+
+    for vin, select in ((TEST_VIN_2_EV, SELECT_VEHICLE_2), (TEST_VIN_3_G2, SELECT_VEHICLE_3)):
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(
+            test_server,
+            select,
+            path=API_SELECT_VEHICLE,
+            query={"vin": vin, "_": str(int(time.time()))},
+        )
+        await server_js_response(test_server, LOCATE_G2, path=API_LOCATE)
+
+    assert (await task_a)["success"]
+    assert (await task_b)["success"]

@@ -10,6 +10,8 @@ import json
 import logging
 import pprint
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
@@ -68,7 +70,7 @@ class Controller:
         self._update_interval = update_interval
         self._fetch_interval = fetch_interval
         self._vehicles: dict[str, VehicleInfo] = {}
-        self._vehicle_asyncio_lock: dict[str, asyncio.Lock] = {}
+        self._api_lock = asyncio.Lock()
         self._pin = pin
         self._controller_lock = asyncio.Lock()
         self._pin_lockout = False
@@ -120,13 +122,12 @@ class Controller:
         _LOGGER.info("Testing PIN for validity with Subaru remote services")
         for vin, _ in self._vehicles.items():
             if self.get_remote_status(vin):
-                await self._connection.validate_session(vin)
                 api_gen = self._effective_api_gen(vin)
                 form_data = {"pin": self._pin, "vin": vin, "delay": 0}
                 test_path = (
                     api.API_G1_LOCATE_UPDATE if api_gen == api.API_FEATURE_G1_TELEMATICS else api.API_G2_LOCATE_UPDATE
                 )
-                async with self._vehicle_asyncio_lock[vin]:
+                async with self._vehicle_context(vin):
                     js_resp = await self._post(test_path, json_data=form_data)
                     _LOGGER.debug(pprint.pformat(js_resp))
                     if js_resp["success"]:
@@ -364,8 +365,8 @@ class Controller:
         if len(self._vehicles[vin][sc.VEHICLE_CLIMATE]) == 0:
             await self._fetch_climate_presets(vin)
         augmented_presets = [self._validate_remote_start_params(vin, preset) for preset in preset_data]
-        await self._connection.validate_session(vin)
-        js_resp = await self._post(api.API_G2_SAVE_RES_SETTINGS, json_data=augmented_presets)
+        async with self._vehicle_context(vin):
+            js_resp = await self._post(api.API_G2_SAVE_RES_SETTINGS, json_data=augmented_presets)
         _LOGGER.debug(js_resp)
         success = js_resp["success"]
         await self._fetch_climate_presets(vin)
@@ -511,7 +512,8 @@ class Controller:
         self._validate_remote_capability(vin)
         preset_data = await self.get_climate_preset_by_name(vin, preset_name)
         if preset_data:
-            js_resp = await self._post(api.API_G2_SAVE_RES_QUICK_START_SETTINGS, json_data=preset_data)
+            async with self._vehicle_context(vin):
+                js_resp = await self._post(api.API_G2_SAVE_RES_QUICK_START_SETTINGS, json_data=preset_data)
             _LOGGER.debug(pprint.pformat(js_resp))
             if js_resp.get("success"):
                 success, _ = await self._actuate(vin, api.API_G2_REMOTE_ENGINE_START, data=preset_data)
@@ -530,6 +532,16 @@ class Controller:
             self._pin_lockout = False
             return True
         return False
+
+    @asynccontextmanager
+    async def _vehicle_context(self, vin: str) -> AsyncIterator[None]:
+        """Select vin on the server and hold the API lock until the block's requests finish.
+
+        Not reentrant: do not nest, and do not call a method that enters it from inside the block.
+        """
+        async with self._api_lock:
+            await self._connection.validate_session(vin)
+            yield
 
     async def _get(self, url: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         js_resp = await self._connection.get(url, params)
@@ -563,7 +575,6 @@ class Controller:
 
     def _parse_vehicle(self, vehicle: dict[str, Any]) -> None:
         vin = vehicle["vin"].upper()
-        self._vehicle_asyncio_lock[vin] = asyncio.Lock()
         self._raw_api_data[vin] = {}
         self._raw_api_data[vin]["switchVehicle"] = vehicle
         self._vehicles[vin] = VehicleInfo(
@@ -589,12 +600,10 @@ class Controller:
         tries_left = 2
         js_resp = None
         while tries_left > 0:
-            await self._connection.validate_session(vin)
-
             # G3 and G4 vehicles use the G2 API endpoints; only G1 uses its own API gen.
             api_gen = self._effective_api_gen(vin)
 
-            async with self._vehicle_asyncio_lock[vin]:
+            async with self._vehicle_context(vin):
                 try:
                     js_resp = await self._get(cmd.replace("api_gen", api_gen))
                 except _HTTPUnauthorized:
@@ -619,8 +628,8 @@ class Controller:
         vin = vin.upper()
         while try_again:
             if not self._pin_lockout:
-                await self._connection.validate_session(vin)
-                async with self._vehicle_asyncio_lock[vin]:
+                # Held through polling: the status endpoint may depend on the selected vehicle.
+                async with self._vehicle_context(vin):
                     try_again, success, js_resp = await self._execute_remote_command(vin, cmd, data, poll_url)
                     if success:
                         return success, js_resp
@@ -666,13 +675,13 @@ class Controller:
         raise VehicleNotSupported("Active MySubaru Security Plus subscription required.")
 
     async def _get_vehicle_status(self, vin: str) -> dict[str, bool | dict[str, int | str | float | None] | None]:
-        await self._connection.validate_session(vin)
         try:
-            js_resp = await self._get(api.API_VEHICLE_STATUS)
+            async with self._vehicle_context(vin):
+                js_resp = await self._get(api.API_VEHICLE_STATUS)
         except _HTTPUnauthorized:
             # Session already cleared by Connection; retry once after validate_session() re-authenticates.
-            await self._connection.validate_session(vin)
-            js_resp = await self._get(api.API_VEHICLE_STATUS)
+            async with self._vehicle_context(vin):
+                js_resp = await self._get(api.API_VEHICLE_STATUS)
         _LOGGER.debug(pprint.pformat(js_resp))
         return js_resp
 
@@ -825,8 +834,13 @@ class Controller:
         if self.get_res_status(vin) or self.get_ev_status(vin):
             presets = []
 
-            # Fetch MySubaru Default Presets
-            js_resp = await self._get(api.API_G2_FETCH_RES_SUBARU_PRESETS)
+            # Presets are per vehicle, so fetch both lists with this vehicle selected
+            async with self._vehicle_context(vin):
+                subaru_resp = await self._get(api.API_G2_FETCH_RES_SUBARU_PRESETS)
+                user_resp = await self._get(api.API_G2_FETCH_RES_USER_PRESETS)
+
+            # MySubaru Default Presets
+            js_resp = subaru_resp
             self._raw_api_data[vin]["climatePresetSettings"] = js_resp
             _LOGGER.debug(pprint.pformat(js_resp))
             built_in_presets = [json.loads(i) for i in js_resp["data"]]
@@ -836,8 +850,8 @@ class Controller:
                 elif not self.get_ev_status(vin) and i["vehicleType"] == "gas":
                     presets.append(i)
 
-            # Fetch User Defined Presets
-            js_resp = await self._get(api.API_G2_FETCH_RES_USER_PRESETS)
+            # User Defined Presets
+            js_resp = user_resp
             self._raw_api_data[vin]["remoteEngineStartSettings"] = js_resp
             _LOGGER.debug(pprint.pformat(js_resp))
             data = js_resp["data"]  # data is None is user has not configured any presets

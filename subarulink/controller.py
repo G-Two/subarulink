@@ -907,7 +907,10 @@ class Controller:
         )
         _dte = data.get(api.API_DIST_TO_EMPTY)
         status[sc.DIST_TO_EMPTY] = old_status.get(sc.DIST_TO_EMPTY) if _dte in sc.BAD_SENSOR_VALUES else _dte
-        status[sc.VEHICLE_STATE] = data.get(api.API_VEHICLE_STATE) or (old_status.get(sc.VEHICLE_STATE) or None)
+        _vehicle_state = data.get(api.API_VEHICLE_STATE)
+        if _vehicle_state == sc.IGNITION_ON_LEGACY:
+            _vehicle_state = sc.IGNITION_ON
+        status[sc.VEHICLE_STATE] = _vehicle_state or (old_status.get(sc.VEHICLE_STATE) or None)
 
         # Only some (probably G3) vehicles properly report fuel remaining; 0 is a valid value
         if data.get(api.API_REMAINING_FUEL_PERCENT) is not None:

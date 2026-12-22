@@ -18,7 +18,7 @@ from aiohttp.client import ClientSession
 import subarulink
 import subarulink.const as sc
 from subarulink._subaru_api import const as api
-from subarulink.connection import Connection
+from subarulink.connection import Connection, _HTTPUnauthorized
 from subarulink.exceptions import (
     InvalidCredentials,
     InvalidPIN,
@@ -595,7 +595,14 @@ class Controller:
             api_gen = self._effective_api_gen(vin)
 
             async with self._vehicle_asyncio_lock[vin]:
-                js_resp = await self._get(cmd.replace("api_gen", api_gen))
+                try:
+                    js_resp = await self._get(cmd.replace("api_gen", api_gen))
+                except _HTTPUnauthorized:
+                    # Session already cleared by Connection; validate_session() re-authenticates on retry.
+                    tries_left -= 1
+                    if tries_left == 0:
+                        raise
+                    continue
                 _LOGGER.debug(pprint.pformat(js_resp))
                 if js_resp["success"]:
                     return js_resp
@@ -660,7 +667,12 @@ class Controller:
 
     async def _get_vehicle_status(self, vin: str) -> dict[str, bool | dict[str, int | str | float | None] | None]:
         await self._connection.validate_session(vin)
-        js_resp = await self._get(api.API_VEHICLE_STATUS)
+        try:
+            js_resp = await self._get(api.API_VEHICLE_STATUS)
+        except _HTTPUnauthorized:
+            # Session already cleared by Connection; retry once after validate_session() re-authenticates.
+            await self._connection.validate_session(vin)
+            js_resp = await self._get(api.API_VEHICLE_STATUS)
         _LOGGER.debug(pprint.pformat(js_resp))
         return js_resp
 

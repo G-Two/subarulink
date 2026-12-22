@@ -202,15 +202,28 @@ class Connection:
         """Send HTTPS GET request to Subaru Remote Services API."""
         js_resp = {}
         if self._authenticated:
-            js_resp = await self.__open(url, method=GET, headers=self._head, params=params)
+            try:
+                js_resp = await self.__open(url, method=GET, headers=self._head, params=params)
+            except _HTTPUnauthorized:
+                self._handle_unauthorized(url)
+                raise
         return js_resp
 
     async def post(self, url: str, params: dict | None = None, json_data: dict | None = None) -> dict[str, Any]:
         """Send HTTPS POST request to Subaru Remote Services API."""
         js_resp = {}
         if self._authenticated:
-            js_resp = await self.__open(url, method=POST, headers=self._head, params=params, json_data=json_data)
+            try:
+                js_resp = await self.__open(url, method=POST, headers=self._head, params=params, json_data=json_data)
+            except _HTTPUnauthorized:
+                self._handle_unauthorized(url)
+                raise
         return js_resp
+
+    def _handle_unauthorized(self, url: str) -> None:
+        """Drop the session after an HTTP 401 so the next validate_session() re-authenticates."""
+        _LOGGER.warning("HTTP 401 received from %s, clearing session", url)
+        self.reset_session()
 
     async def _authenticate(self, vin: str | None = None) -> bool:
         if self._username and self._password and self._device_id:

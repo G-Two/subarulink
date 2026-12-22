@@ -4,6 +4,8 @@ import asyncio
 import json
 import time
 
+from unittest.mock import patch
+
 import pytest
 
 import subarulink
@@ -28,7 +30,7 @@ from subarulink._subaru_api.const import (
     API_VEHICLE_HEALTH,
     API_VEHICLE_STATUS,
 )
-from subarulink.const import FETCH_INTERVAL, POLL_INTERVAL
+from subarulink.const import FETCH_INTERVAL, ODOMETER, POLL_INTERVAL, VEHICLE_STATUS
 from subarulink.exceptions import SubaruException
 
 from tests.api_responses import (
@@ -420,6 +422,138 @@ async def test_http_401_outside_validate_session_raises(test_server, controller)
     test_server.send_response(request, text="<html></html>", content_type="text/html", status=401)
     with pytest.raises(SubaruException, match="HTTP 401"):
         await task
+
+
+async def server_http_401(server, path):
+    """Respond with a bare HTTP 401 HTML page, as the Subaru API does for a rejected session."""
+    request = await server.receive_request()
+    assert request.path.endswith(path.replace("api_gen", "g2"))
+    server.send_response(request, text="<html><title>AdminPortal</title></html>", content_type="text/html", status=401)
+
+
+async def test_http_401_during_vehicle_status_retries(test_server, multi_vehicle_controller):
+    """A 401 on vehicleStatus.json (validateSession still OK) clears the session, re-authenticates and retries once."""
+    conn = multi_vehicle_controller._connection
+    task = asyncio.create_task(multi_vehicle_controller.get_data(TEST_VIN_2_EV))
+
+    with patch.object(conn, "reset_session", wraps=conn.reset_session) as reset:
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(
+            test_server,
+            SELECT_VEHICLE_2,
+            path=API_SELECT_VEHICLE,
+            query={"vin": TEST_VIN_2_EV, "_": str(int(time.time()))},
+        )
+        await server_http_401(test_server, API_VEHICLE_STATUS)
+
+        # Cookie cleared, so validateSession fails and the client logs in again
+        await server_js_response(test_server, VALIDATE_SESSION_FAIL, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, LOGIN_MULTI_REGISTERED, path=API_LOGIN)
+        await server_js_response(
+            test_server,
+            SELECT_VEHICLE_2,
+            path=API_SELECT_VEHICLE,
+            query={"vin": TEST_VIN_2_EV, "_": str(int(time.time()))},
+        )
+        await server_js_response(test_server, VEHICLE_STATUS_EV, path=API_VEHICLE_STATUS)
+
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, VEHICLE_CONDITION_EV, path=API_CONDITION)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, LOCATE_G2, path=API_LOCATE)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, VEHICLE_HEALTH_EV, path=API_VEHICLE_HEALTH)
+        await server_js_response(test_server, FETCH_SUBARU_CLIMATE_PRESETS, path=API_G2_FETCH_RES_SUBARU_PRESETS)
+        await server_js_response(test_server, FETCH_USER_CLIMATE_PRESETS_EV, path=API_G2_FETCH_RES_USER_PRESETS)
+
+        result = await task
+        reset.assert_called_once()
+    assert result[VEHICLE_STATUS][ODOMETER] == int(VEHICLE_STATUS_EV["data"]["odometerValue"])
+
+
+async def test_http_401_during_remote_query_retries(test_server, multi_vehicle_controller):
+    """A 401 on condition/execute.json right after a successful validateSession recovers in the same fetch (#169)."""
+    conn = multi_vehicle_controller._connection
+    task = asyncio.create_task(multi_vehicle_controller.get_data(TEST_VIN_2_EV))
+
+    with patch.object(conn, "reset_session", wraps=conn.reset_session) as reset:
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(
+            test_server,
+            SELECT_VEHICLE_2,
+            path=API_SELECT_VEHICLE,
+            query={"vin": TEST_VIN_2_EV, "_": str(int(time.time()))},
+        )
+        await server_js_response(test_server, VEHICLE_STATUS_EV, path=API_VEHICLE_STATUS)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_http_401(test_server, API_CONDITION)
+
+        await server_js_response(test_server, VALIDATE_SESSION_FAIL, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, LOGIN_MULTI_REGISTERED, path=API_LOGIN)
+        await server_js_response(
+            test_server,
+            SELECT_VEHICLE_2,
+            path=API_SELECT_VEHICLE,
+            query={"vin": TEST_VIN_2_EV, "_": str(int(time.time()))},
+        )
+        await server_js_response(test_server, VEHICLE_CONDITION_EV, path=API_CONDITION)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, LOCATE_G2, path=API_LOCATE)
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(test_server, VEHICLE_HEALTH_EV, path=API_VEHICLE_HEALTH)
+        await server_js_response(test_server, FETCH_SUBARU_CLIMATE_PRESETS, path=API_G2_FETCH_RES_SUBARU_PRESETS)
+        await server_js_response(test_server, FETCH_USER_CLIMATE_PRESETS_EV, path=API_G2_FETCH_RES_USER_PRESETS)
+
+        await task
+        reset.assert_called_once()
+
+
+async def test_http_401_during_remote_query_twice_raises(test_server, multi_vehicle_controller):
+    """A remote query that still gets 401 after re-authenticating gives up and raises."""
+    task = asyncio.create_task(multi_vehicle_controller.get_data(TEST_VIN_2_EV))
+
+    await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+    await server_js_response(
+        test_server,
+        SELECT_VEHICLE_2,
+        path=API_SELECT_VEHICLE,
+        query={"vin": TEST_VIN_2_EV, "_": str(int(time.time()))},
+    )
+    await server_js_response(test_server, VEHICLE_STATUS_EV, path=API_VEHICLE_STATUS)
+    await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+    await server_http_401(test_server, API_CONDITION)
+    await server_js_response(test_server, VALIDATE_SESSION_FAIL, path=API_VALIDATE_SESSION)
+    await server_js_response(test_server, LOGIN_MULTI_REGISTERED, path=API_LOGIN)
+    await server_js_response(
+        test_server,
+        SELECT_VEHICLE_2,
+        path=API_SELECT_VEHICLE,
+        query={"vin": TEST_VIN_2_EV, "_": str(int(time.time()))},
+    )
+    await server_http_401(test_server, API_CONDITION)
+
+    with pytest.raises(SubaruException, match="HTTP 401"):
+        await task
+
+
+async def test_http_401_during_remote_command_not_retried(test_server, multi_vehicle_controller):
+    """A 401 on a remote command clears the session and raises without re-sending the command."""
+    conn = multi_vehicle_controller._connection
+    task = asyncio.create_task(multi_vehicle_controller.horn(TEST_VIN_3_G2))
+
+    with patch.object(conn, "reset_session", wraps=conn.reset_session) as reset:
+        await server_js_response(test_server, VALIDATE_SESSION_SUCCESS, path=API_VALIDATE_SESSION)
+        await server_js_response(
+            test_server,
+            SELECT_VEHICLE_3,
+            path=API_SELECT_VEHICLE,
+            query={"vin": TEST_VIN_3_G2, "_": str(int(time.time()))},
+        )
+        await server_http_401(test_server, API_HORN_LIGHTS)
+
+        with pytest.raises(SubaruException, match="HTTP 401"):
+            await task
+        reset.assert_called_once()
 
 
 async def test_aged_session_triggers_reset(test_server, multi_vehicle_controller):

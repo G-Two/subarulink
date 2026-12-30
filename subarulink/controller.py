@@ -1022,10 +1022,16 @@ class Controller:
             keep_data[sc.EV_CHARGER_STATE_TYPE] = data.get(api.API_EV_CHARGER_STATE_TYPE)
             keep_data[sc.EV_TIME_TO_FULLY_CHARGED] = data.get(api.API_EV_TIME_TO_FULLY_CHARGED)
 
-            # If car is charging, calculate absolute time of estimated completion
-            if data.get(api.API_EV_CHARGER_STATE_TYPE) == sc.CHARGING:
+            # If car is charging, calculate absolute time of estimated completion.
+            # A missing value or 65535 means the car doesn't know yet.
+            time_to_full = data.get(api.API_EV_TIME_TO_FULLY_CHARGED)
+            if (
+                data.get(api.API_EV_CHARGER_STATE_TYPE) == sc.CHARGING
+                and time_to_full is not None
+                and str(time_to_full) != sc.BAD_EV_TIME_TO_FULLY_CHARGED
+            ):
                 keep_data[sc.EV_TIME_TO_FULLY_CHARGED_UTC] = keep_data[sc.TIMESTAMP] + timedelta(
-                    minutes=int(data.get(api.API_EV_TIME_TO_FULLY_CHARGED))
+                    minutes=int(time_to_full)
                 )
             else:
                 keep_data[sc.EV_TIME_TO_FULLY_CHARGED_UTC] = None

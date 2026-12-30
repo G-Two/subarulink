@@ -232,6 +232,17 @@ async def test_get_vehicle_condition_ev_dte_null_is_int_zero(test_server, multi_
     assert isinstance(status[sc.EV_DISTANCE_TO_EMPTY], int)
 
 
+@pytest.mark.parametrize("api_value", [sc.BAD_EV_TIME_TO_FULLY_CHARGED, None])
+async def test_parse_condition_ev_charging_unknown_time_to_full(multi_vehicle_controller, api_value):
+    """A charging car that reports 65535 or no time to full charge has no completion time."""
+    response = copy.deepcopy(VEHICLE_CONDITION_EV)
+    response["data"]["result"]["evChargerStateType"] = sc.CHARGING
+    response["data"]["result"]["evTimeToFullyCharged"] = api_value
+    status = multi_vehicle_controller._parse_condition(response, TEST_VIN_2_EV)
+    assert status[sc.EV_TIME_TO_FULLY_CHARGED_UTC] is None
+    assert status[sc.EV_TIME_TO_FULLY_CHARGED] is None
+
+
 async def test_update_g2(test_server, multi_vehicle_controller):
     task = asyncio.create_task(multi_vehicle_controller.update(TEST_VIN_2_EV))
 
